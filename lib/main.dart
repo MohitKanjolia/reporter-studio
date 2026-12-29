@@ -19,7 +19,8 @@ const hi = {
   'Portrait 9:16': 'खड़ा 9:16', 'Landscape 16:9': 'आड़ा 16:9',
   'Import video': 'वीडियो चुनें', 'Video selected, change': 'वीडियो चुना गया, बदलें',
   'Reporter name': 'रिपोर्टर का नाम', 'Location': 'स्थान', 'Preview': 'प्रीव्यू',
-  'Export MP4': 'MP4 बनाएँ', 'Save draft': 'ड्राफ़्ट सेव करें', 'Share': 'शेयर करें',
+  'Export MP4': 'MP4 बनाएँ', 'Classic': 'क्लासिक', 'Compact': 'छोटा', 'Top': 'ऊपर',
+  'Fill screen': 'स्क्रीन भरें', 'Full video': 'पूरा वीडियो', 'Save draft': 'ड्राफ़्ट सेव करें', 'Share': 'शेयर करें',
 };
 String t(String s) => hindi ? (hi[s] ?? s) : s;
 
@@ -191,7 +192,8 @@ class _QuickNewsState extends State<QuickNews> {
   final reporter = TextEditingController(), location = TextEditingController();
   String? channelId, video, saved;
   String label = 'BREAKING NEWS', status = '';
-  bool portrait = true, busy = false;
+  bool portrait = true, fit = false, busy = false;
+  int style = 0;
   Map<String, dynamic>? snapshot; // branding saved with the open draft
   List<Map<String, dynamic>> drafts = [];
   String? draftId;
@@ -237,7 +239,7 @@ class _QuickNewsState extends State<QuickNews> {
     }
     final data = <String, dynamic>{
       'id': id, 'channel': Map<String, dynamic>.from(c), 'video': path,
-      'portrait': portrait, 'label': label, 'headline': headline.text,
+      'portrait': portrait, 'fit': fit, 'style': style, 'label': label, 'headline': headline.text,
       'ticker': ticker.text, 'reporter': reporter.text, 'location': location.text,
     };
     drafts.removeWhere((d) => d['id'] == id);
@@ -257,6 +259,8 @@ class _QuickNewsState extends State<QuickNews> {
       channelId = snapshot!['id'];
       video = found ? path : null;
       portrait = d['portrait'];
+      fit = d['fit'] ?? false;
+      style = d['style'] ?? 0;
       label = d['label'];
       headline.text = d['headline'];
       ticker.text = d['ticker'];
@@ -279,7 +283,7 @@ class _QuickNewsState extends State<QuickNews> {
     });
     try {
       saved = await native.invokeMethod<String>('export', {
-        'video': video, 'portrait': portrait, 'label': label,
+        'video': video, 'portrait': portrait, 'fit': fit, 'style': style, 'label': label,
         'channel': c['name'], 'color': c['color'], 'logo': c['logo'],
         'headline': headline.text, 'ticker': ticker.text,
         'reporter': reporter.text, 'location': location.text,
@@ -296,7 +300,7 @@ class _QuickNewsState extends State<QuickNews> {
   Future<void> preview(Map<String, dynamic> c) async {
     try {
       final image = await native.invokeMethod<Uint8List>('preview', {
-        'video': video, 'portrait': portrait, 'label': label,
+        'video': video, 'portrait': portrait, 'fit': fit, 'style': style, 'label': label,
         'channel': c['name'], 'color': c['color'], 'logo': c['logo'],
         'headline': headline.text, 'ticker': ticker.text,
         'reporter': reporter.text, 'location': location.text,
@@ -336,6 +340,23 @@ class _QuickNewsState extends State<QuickNews> {
         onSelectionChanged: (v) => setState(() => portrait = v.first),
       ),
       const SizedBox(height: 8),
+      SegmentedButton<bool>(
+        segments: [
+          ButtonSegment(value: false, label: Text(t('Fill screen'))),
+          ButtonSegment(value: true, label: Text(t('Full video'))),
+        ],
+        selected: {fit},
+        onSelectionChanged: (v) => setState(() => fit = v.first),
+      ),
+      SegmentedButton<int>(
+        segments: [
+          ButtonSegment(value: 0, label: Text(t('Classic'))),
+          ButtonSegment(value: 1, label: Text(t('Compact'))),
+          ButtonSegment(value: 2, label: Text(t('Top'))),
+        ],
+        selected: {style},
+        onSelectionChanged: (v) => setState(() => style = v.first),
+      ),
       DropdownButton<String>(
         isExpanded: true,
         value: label,
