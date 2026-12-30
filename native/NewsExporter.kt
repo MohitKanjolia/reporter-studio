@@ -13,6 +13,7 @@ import android.text.TextPaint
 import android.text.TextUtils
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Size
 import androidx.media3.effect.*
 import androidx.media3.transformer.*
 import com.google.common.collect.ImmutableList
@@ -24,6 +25,7 @@ class NewsExporter(private val context: Context) {
     private var transformer: Transformer? = null
     private var pending: MethodChannel.Result? = null
     private var output: File? = null
+    private var lastClip: Uri? = null
 
     fun start(a: Map<*, *>, result: MethodChannel.Result) {
         if (pending != null) return result.error("busy", "An export is already running", null)
@@ -36,33 +38,71 @@ class NewsExporter(private val context: Context) {
         val fixed = object : BitmapOverlay() {
             override fun getBitmap(presentationTimeUs: Long) = frame
         }
-        val effects = Effects(
-            emptyList(),
-            listOf(
-                Presentation.createForWidthAndHeight(w, h,
-                    if (a["fit"] == true) Presentation.LAYOUT_SCALE_TO_FIT
-                    else Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP),
-                OverlayEffect(ImmutableList.copyOf(listOfNotNull<TextureOverlay>(
-                    fixed,
-                    Ticker(w, a["ticker"] as String),
-                    if (style(a) == 0) null else Badge(badge(a["label"] as String, color))
-                )))
+        val presentation = Presentation.createForWidthAndHeight(w, h,
+            if (a["fit"] == true) Presentation.LAYOUT_SCALE_TO_FIT
+            else Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+        val graphics = OverlayEffect(ImmutableList.copyOf(listOfNotNull<TextureOverlay>(
+            fixed,
+            Ticker(w, a["ticker"] as String),
+            if (style(a) == 0) null else Badge(badge(a["label"] as String, color))
+        )))
+        val clip = a["clip"] == true
+        fun item(path: String, effects: List<androidx.media3.common.Effect>, mute: Boolean): EditedMediaItem {
+            val media = MediaItem.Builder().setUri(Uri.fromFile(File(path)))
+            if (clip) media.setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder().setEndPositionMs(5000).build()
             )
-        )
-        val item = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(File(a["video"] as String))))
-            .setEffects(effects).build()
-        val file = File(context.cacheDir, "news_${System.currentTimeMillis()}.mp4")
+            return EditedMediaItem.Builder(media.build())
+                .setRemoveAudio(mute)
+                .setEffects(Effects(emptyList(), effects)).build()
+        }
+        val pip = a["pip"] as String?
+        val single = item(a["video"] as String,
+            if (pip == null) listOf(presentation, graphics) else listOf(presentation), false)
+        val composition = if (pip == null) null else {
+            val box = pipBox(w, h)
+            val small = item(pip, listOf(Presentation.createForWidthAndHeight(
+                box.width().toInt(), box.height().toInt(), Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+            )), a["pipSound"] == false)
+            // The first sequence is drawn on top. It loops until the main video ends.
+            Composition.Builder(
+                EditedMediaItemSequence(listOf(small), true),
+                EditedMediaItemSequence(listOf(single), false)
+            )
+                .setVideoCompositorSettings(object : VideoCompositorSettings {
+                    override fun getOutputSize(inputSizes: List<Size>) = Size(w, h)
+                    override fun getOverlaySettings(inputId: Int, presentationTimeUs: Long): OverlaySettings {
+                        val builder = OverlaySettings.Builder()
+                        if (inputId == 0) builder
+                            .setBackgroundFrameAnchor(2 * box.right / w - 1, 1 - 2 * box.bottom / h)
+                            .setOverlayFrameAnchor(1f, -1f)
+                        return builder.build()
+                    }
+                })
+                .setEffects(Effects(emptyList(), listOf(graphics)))
+                .build()
+        }
+        val file = File(context.cacheDir, "${if (clip) "preview" else "news"}_${System.currentTimeMillis()}.mp4")
         val t = Transformer.Builder(context)
             .setVideoMimeType(MimeTypes.VIDEO_H264)
             .setAudioMimeType(MimeTypes.AUDIO_AAC)
             .addListener(object : Transformer.Listener {
                 override fun onCompleted(composition: Composition, exportResult: ExportResult) {
-                    try { finish(save(file)) } catch (e: Exception) { fail(e.message) }
+                    try {
+                        val saved = save(file)
+                        if (clip) {
+                            // Keep only the newest preview clip in the gallery
+                            lastClip?.let { context.contentResolver.delete(it, null, null) }
+                            lastClip = Uri.parse(saved)
+                        }
+                        finish(saved)
+                    } catch (e: Exception) { fail(e.message) }
                 }
                 override fun onError(composition: Composition, exportResult: ExportResult, e: ExportException) =
                     fail(e.message)
             }).build()
-        t.start(item, file.absolutePath)
+        if (composition == null) t.start(single, file.absolutePath)
+        else t.start(composition, file.absolutePath)
         transformer = t; output = file; pending = result
     }
 
@@ -89,6 +129,23 @@ class NewsExporter(private val context: Context) {
                 val dw = source.width * scale
                 val dh = source.height * scale
                 c.drawBitmap(source, null, RectF((w - dw) / 2, (h - dh) / 2, (w + dw) / 2, (h + dh) / 2), Paint(Paint.FILTER_BITMAP_FLAG))
+                (a["pip"] as String?)?.let { path ->
+                    val second = MediaMetadataRetriever()
+                    try {
+                        second.setDataSource(path)
+                        second.getFrameAtTime(0)?.let {
+                            val box = pipBox(w, h)
+                            val ratio = box.width() / box.height()
+                            val cw = minOf(it.width.toFloat(), it.height * ratio).toInt()
+                            val ch = minOf(it.height.toFloat(), it.width / ratio).toInt()
+                            val x = (it.width - cw) / 2
+                            val y = (it.height - ch) / 2
+                            c.drawBitmap(it, Rect(x, y, x + cw, y + ch), box, Paint(Paint.FILTER_BITMAP_FLAG))
+                        }
+                    } finally {
+                        second.release()
+                    }
+                }
                 c.drawBitmap(frameBitmap(w, h, (a["color"] as Number).toInt(), a), 0f, 0f, null)
                 val strip = Paint().apply { color = Color.rgb(20, 20, 20) }
                 c.drawRect(0f, h - 100f, w.toFloat(), h.toFloat(), strip)
@@ -142,6 +199,13 @@ class NewsExporter(private val context: Context) {
 
     private fun textPaint(size: Float) = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textSize = size; color = Color.WHITE; typeface = Typeface.DEFAULT_BOLD
+    }
+
+    // Right side, above the lower graphics
+    private fun pipBox(w: Int, h: Int): RectF {
+        val bw = if (h > w) 420f else 520f
+        val bh = if (h > w) 560f else 292f
+        return RectF(w - 40f - bw, h - 460f - bh, w - 40f, h - 460f)
     }
 
     private fun style(a: Map<*, *>) = (a["style"] as Number?)?.toInt() ?: 0

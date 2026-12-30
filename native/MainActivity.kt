@@ -19,6 +19,12 @@ class MainActivity : FlutterActivity() {
                         "preview" -> exporter.preview(call.arguments as Map<*, *>, result)
                         "progress" -> result.success(exporter.progress())
                         "cancel" -> { exporter.cancel(); result.success(null) }
+                        "play" -> {
+                            startActivity(Intent(Intent.ACTION_VIEW)
+                                .setDataAndType(Uri.parse(call.arguments as String), "video/mp4")
+                                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+                            result.success(null)
+                        }
                         "share" -> {
                             val send = Intent(Intent.ACTION_SEND).setType("video/mp4")
                                 .putExtra(Intent.EXTRA_STREAM, Uri.parse(call.arguments as String))
